@@ -852,6 +852,10 @@ def run_diagnostics(cfg: DiagnosticConfig) -> DiagnosticRunResult:
         fixed_quad, cfg.target_width, cfg.target_height, seg_mod=None
     )
 
+    # fps drift correction — set the pipeline global so all seek calculations use it
+    pipe_mod._FPS_RATIO = pipe_mod.load_fps_ratio(cfg.fixed_quad_json, manifest)
+    log(f"[fps] ratio={pipe_mod._FPS_RATIO:.6f} applied to all segment timestamps", cfg.verbose)
+
     # ── Stage 1: pix_fmt / codec ─────────────────────────────────────────────
     log("[diag] stage 1/7: pix_fmt and codec inspection", cfg.verbose)
     pixfmt_df, pixfmt_csv = inspect_videos(cfg, pipe_mod, segments, debug_dir)

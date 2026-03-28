@@ -1,0 +1,23 @@
+{
+  "session_video": "D:/wm/leader_black_10s.mp4 + D:/wm/bits35.mp4",
+  "leader_type": "black",
+  "leader_color": "black",
+  "bits": 35,
+  "fps_ratio": 0.997531,
+  "segments": [
+    {
+      "kind": "leader_black",
+      "start": 0.0,
+      "end": 10.01
+    },
+    {
+      "kind": "content",
+      "bits": 35,
+      "start": 10.01,
+      "end": 313.247,
+      "src_mp4": "E:\\wm2293_cloud_v5\\encode_out\\fhd\\Hydrolic Press 5 Minute Countdown\\Hydrolic Press 5 Minute Countdown__fhd__bits35.mp4",
+      "payload_raw_txt": "E:\\wm2293_cloud_v5\\encode_out\\fhd\\Hydrolic Press 5 Minute Countdown\\preview\\bits35\\payload_raw.txt",
+      "payload_meta_json": "E:\\wm2293_cloud_v5\\encode_out\\fhd\\Hydrolic Press 5 Minute Countdown\\preview\\bits35\\payload_meta.json"
+    }
+  ]
+}
