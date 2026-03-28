@@ -1,0 +1,16 @@
+encode_out/
+decode_out/
+decode_out_v2/
+research/
+seg_out*/
+diag_out/
+diag_out_new/
+playback_out/
+phone_recordings/
+*.mp4
+*.MOV
+*.avi
+__pycache__/
+*.pyc
+*.json
+!session_manifest*.json
