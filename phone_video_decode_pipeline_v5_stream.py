@@ -22,7 +22,10 @@ import numpy as np
 import pandas as pd
 
 
-VERSION = "5.0.0"
+VERSION = "5.1.0"
+
+# Module-level fps drift correction ratio, set by run_pipeline from manifest/fixed_quad.
+_FPS_RATIO: float = 1.0
 SUPPORTED_BITS: Tuple[int, ...] = (35, 64, 128, 256)
 SUPPORTED_LEADERS: Tuple[str, ...] = ("black", "green_legacy")
 INMEM_SCHEME = "inmemrect://"
@@ -562,6 +565,22 @@ def load_fixed_quad_any(path: Path, seg_mod=None) -> Quad:
     return _as_quad(raw)
 
 
+def load_fps_ratio(fixed_quad_path: Path, manifest: Mapping[str, Any]) -> float:
+    """Load fps_ratio from manifest or fixed_quad.json (manifest takes precedence)."""
+    ratio = float(manifest.get("fps_ratio", 0.0))
+    if ratio > 0.0:
+        return ratio
+    try:
+        fq = json.loads(Path(fixed_quad_path).read_text(encoding="utf-8"))
+        if isinstance(fq, Mapping):
+            ratio = float(fq.get("fps_drift", {}).get("fps_ratio", 0.0))
+            if ratio > 0.0:
+                return ratio
+    except Exception:
+        pass
+    return 1.0
+
+
 def compute_homography_any(quad: Quad, target_width: int, target_height: int, seg_mod=None) -> np.ndarray:
     if seg_mod is not None and hasattr(seg_mod, "compute_homography"):
         return np.asarray(seg_mod.compute_homography(quad, target_width, target_height), dtype=np.float64)
@@ -935,7 +954,7 @@ def content_match_score(
     times = np.linspace(0.3, max_window, num=max(2, int(sync_cfg.coarse_match_sample_count)), endpoint=False)
     scores: List[float] = []
     for dt in times:
-        t_phone = candidate_t0 + float(seg.start) + float(dt)
+        t_phone = candidate_t0 + (float(seg.start) + float(dt)) * _FPS_RATIO
         if t_phone < 0:
             continue
         try:
@@ -985,7 +1004,7 @@ def run_coarse_sync(
 
     if selected_leader is not None:
         leader_anchor_sec = float(selected_leader.end_sec)
-        leader_based_t0 = float(leader_anchor_sec - first_seg.start)
+        leader_based_t0 = float(leader_anchor_sec - first_seg.start * _FPS_RATIO)
     else:
         warnings.append("No valid leader run found.")
         # Wide preliminary content-match scan to locate a better anchor.
@@ -997,11 +1016,11 @@ def run_coarse_sync(
             and Path(first_seg.src_mp4).exists()
         ):
             step = max(0.5, float(sync_cfg.noleader_scan_step_sec))
-            # t0 range: phone_video starts at t=0, content starts at t0 + first_seg.start.
-            # So t0 must satisfy: t0 + first_seg.start >= 0  →  t0 >= -first_seg.start
-            # And the segment must end before video ends: t0 + first_seg.end <= duration
-            t0_lo = max(-float(first_seg.start), 0.0)
-            t0_hi = max(t0_lo + step, float(video_meta.duration) - float(first_seg.end))
+            # t0 range: phone_video starts at t=0, content starts at t0 + first_seg.start*ratio.
+            # So t0 must satisfy: t0 + first_seg.start*ratio >= 0
+            # And the segment must end before video ends: t0 + first_seg.end*ratio <= duration
+            t0_lo = max(-float(first_seg.start * _FPS_RATIO), 0.0)
+            t0_hi = max(t0_lo + step, float(video_meta.duration) - float(first_seg.end * _FPS_RATIO))
             wide_t0_candidates = np.arange(t0_lo, t0_hi + step / 2.0, step)
             best_wide_score = -1e18
             best_wide_t0 = float(t0_lo)
@@ -1023,7 +1042,7 @@ def run_coarse_sync(
             warnings.append(msg)
             log(f"[coarse-sync/noleader] {msg}", verbose)
         if not wide_scan_performed:
-            leader_based_t0 = -float(first_seg.start)
+            leader_based_t0 = -float(first_seg.start * _FPS_RATIO)
             warnings.append(
                 "Wide scan skipped (no video_meta or src_mp4 unavailable); "
                 "defaulting leader_based_t0=0 - first_seg.start."
@@ -1143,8 +1162,8 @@ def evaluate_t0_candidate(
 ) -> Dict[str, Any]:
     payload_raw = load_bits_txt(seg.payload_raw_txt)
     payload_meta = json.loads(seg.payload_meta_json.read_text(encoding="utf-8"))
-    start_sec = float(candidate_t0 + seg.start)
-    end_sec = float(candidate_t0 + seg.end)
+    start_sec = float(candidate_t0 + seg.start * _FPS_RATIO)
+    end_sec = float(candidate_t0 + seg.end * _FPS_RATIO)
     start_frame = int(round(max(0.0, start_sec) * video_meta.fps))
     end_frame = int(round(min(video_meta.duration, end_sec) * video_meta.fps))
     if end_frame <= start_frame + 2:
@@ -1288,8 +1307,8 @@ def run_channel_diagnostic(
 ) -> Tuple[Tuple[int, int, int], Path]:
     payload_raw = load_bits_txt(seg.payload_raw_txt)
     payload_meta = json.loads(seg.payload_meta_json.read_text(encoding="utf-8"))
-    start_frame = int(round(max(0.0, t0 + seg.start) * video_meta.fps))
-    end_frame = int(round(min(video_meta.duration, t0 + seg.end) * video_meta.fps))
+    start_frame = int(round(max(0.0, t0 + seg.start * _FPS_RATIO) * video_meta.fps))
+    end_frame = int(round(min(video_meta.duration, t0 + seg.end * _FPS_RATIO) * video_meta.fps))
     perms = {
         (0, 1, 2): "BGR",
         (0, 2, 1): "BRG",
@@ -1390,8 +1409,8 @@ def run_quad_refine_search(
         )
     payload_raw = load_bits_txt(pilot_seg.payload_raw_txt)
     payload_meta = json.loads(pilot_seg.payload_meta_json.read_text(encoding="utf-8"))
-    start_frame = int(round(max(0.0, best_t0 + pilot_seg.start) * video_meta.fps))
-    end_frame = int(round(min(video_meta.duration, best_t0 + pilot_seg.end) * video_meta.fps))
+    start_frame = int(round(max(0.0, best_t0 + pilot_seg.start * _FPS_RATIO) * video_meta.fps))
+    end_frame = int(round(min(video_meta.duration, best_t0 + pilot_seg.end * _FPS_RATIO) * video_meta.fps))
     rows: List[Dict[str, Any]] = []
     candidates = generate_quad_candidates(base_quad, refine_cfg)
     log(f"[quad-refine] candidates={len(candidates)}", verbose)
@@ -1497,8 +1516,8 @@ def decode_one_segment_streaming(
     H = compute_homography_any(best_quad, target_width, target_height)
     payload_raw = load_bits_txt(seg.payload_raw_txt)
     payload_meta = json.loads(seg.payload_meta_json.read_text(encoding="utf-8"))
-    start_sec = float(best_t0 + seg.start)
-    end_sec = float(best_t0 + seg.end)
+    start_sec = float(best_t0 + seg.start * _FPS_RATIO)
+    end_sec = float(best_t0 + seg.end * _FPS_RATIO)
     start_frame = int(round(max(0.0, start_sec) * video_meta.fps))
     end_frame = int(round(min(video_meta.duration, end_sec) * video_meta.fps))
     _, rec = decode_segment_with_runner_stream(
@@ -1752,6 +1771,10 @@ def run_pipeline(
     first_seg = segments[0]
     fixed_quad = load_fixed_quad_any(pipe_cfg.fixed_quad_json, seg_mod=seg_mod)
     H_fixed = compute_homography_any(fixed_quad, pipe_cfg.target_width, pipe_cfg.target_height, seg_mod=seg_mod)
+
+    global _FPS_RATIO
+    _FPS_RATIO = load_fps_ratio(pipe_cfg.fixed_quad_json, manifest)
+    log(f"[fps] applying drift correction: ratio={_FPS_RATIO:.6f}", verbose)
 
     log(f"[bootstrap] video={phone_video}", verbose)
     log(f"[bootstrap] runner={pipe_cfg.runner_py}", verbose)
