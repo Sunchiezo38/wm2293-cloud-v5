@@ -1091,10 +1091,21 @@ PROFILE_TABLE_V9 = {
     1024: {"rep": 1, "ecc_profile": "rep", "sync_budget": "low",    "service_tail_bits": 8,  "gamma_boost": 1.40, "max_flip_search": 14, "max_flip_order": 2, "target_rho": 0.95},
 }
 
+PROFILE_TABLE_V9_PHONE = {
+    35:  {"rep": 3, "ecc_profile": "rep", "sync_budget": "high",   "service_tail_bits": 8, "gamma_boost": 3.0, "max_flip_search": 8,  "max_flip_order": 3, "target_rho": 0.82},
+    64:  {"rep": 3, "ecc_profile": "rep", "sync_budget": "high",   "service_tail_bits": 8, "gamma_boost": 3.2, "max_flip_search": 8,  "max_flip_order": 3, "target_rho": 0.82},
+    128: {"rep": 2, "ecc_profile": "rep", "sync_budget": "medium", "service_tail_bits": 8, "gamma_boost": 3.5, "max_flip_search": 10, "max_flip_order": 3, "target_rho": 0.86},
+    256: {"rep": 1, "ecc_profile": "rep", "sync_budget": "medium", "service_tail_bits": 8, "gamma_boost": 4.0, "max_flip_search": 12, "max_flip_order": 3, "target_rho": 0.92},
+}
 
-def get_profile_v9(payload_len: int) -> Dict[str, Any]:
-    if payload_len in PROFILE_TABLE_V9:
-        return dict(PROFILE_TABLE_V9[payload_len])
+_ACTIVE_PROFILE = "standard"
+
+
+def get_profile_v9(payload_len: int, profile: str = "standard") -> Dict[str, Any]:
+    p = profile if profile != "standard" else _ACTIVE_PROFILE
+    table = PROFILE_TABLE_V9_PHONE if p == "phone" else PROFILE_TABLE_V9
+    if payload_len in table:
+        return dict(table[payload_len])
     return {"rep": 1, "ecc_profile": "rep", "sync_budget": "medium", "service_tail_bits": 8,
             "gamma_boost": 1.10, "max_flip_search": 10, "max_flip_order": 2, "target_rho": 0.90}
 
@@ -1888,7 +1899,10 @@ def run_batch_v9(project_root: Path,
                  max_frames_embed: Optional[int] = None,
                  max_frames_shot: Optional[int] = None,
                  limit_videos: Optional[int] = None,
-                 n_workers: int = 2) -> Dict[str, Any]:
+                 n_workers: int = 2,
+                 profile: str = "standard") -> Dict[str, Any]:
+    global _ACTIVE_PROFILE
+    _ACTIVE_PROFILE = profile
     project_root = Path(project_root)
     raw_dir = project_root / "data" / "raw"
     if not raw_dir.exists():
@@ -1966,6 +1980,7 @@ def run_batch_v9(project_root: Path,
 
     batch_manifest = {
         "algorithm_version": ALGO_VERSION,
+        "profile": profile,
         "project_root": str(project_root),
         "out_root": str(out_root),
         "raw_dir": str(raw_dir),
