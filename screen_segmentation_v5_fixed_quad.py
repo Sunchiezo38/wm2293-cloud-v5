@@ -915,11 +915,11 @@ def find_content_start(
     video_path: Path,
     cfg: ScreenSegmentationConfig,
 ) -> float:
-    """Scan phone video to find when screen content first appears.
+    """Scan phone video to find black-leader → content transition.
 
-    Skips black leader (Y < 20) and non-screen regions.
-    Content = mean Cr > threshold for a stable run of consecutive samples.
-    Returns the timestamp (seconds) of the first stable content frame.
+    Looks for the first frame where Y rises above 30 after a run of black
+    frames (Y < 30).  Adds 3 seconds after the transition for camera
+    stabilization before probing begins.
     """
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -930,10 +930,8 @@ def find_content_start(
     scan_fps = 2.0
     step = 1.0 / scan_fps
     max_t = min(cfg.content_start_scan_max_sec, cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps)
-    min_run_samples = max(1, int(cfg.content_start_min_run_sec * scan_fps))
 
-    run_count = 0
-    run_start_t = 0.0
+    last_black_t = None
     t = 0.0
     while t <= max_t:
         cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
@@ -941,26 +939,24 @@ def find_content_start(
         if not ret:
             t += step
             continue
-        h, w = frame.shape[:2]
-        cy, cx = h // 2, w // 2
-        rh, rw = h // 4, w // 4
-        roi = frame[cy - rh:cy + rh, cx - rw:cx + rw]
-        ycc = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
+        # Use full frame for black detection (center crop mixes screen + room)
+        ycc = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)
         y_mean = float(ycc[:, :, 0].mean())
         cr_mean = float(ycc[:, :, 1].mean())
 
-        is_content = cr_mean > cfg.content_start_cr_threshold and y_mean > 20.0
-        if is_content:
-            if run_count == 0:
-                run_start_t = t
-            run_count += 1
-            if run_count >= min_run_samples:
-                cap.release()
-                log(f"[content-start] detected at t={run_start_t:.2f}s "
-                    f"(Cr={cr_mean:.1f}, run={run_count} samples)", cfg.verbose)
-                return run_start_t
-        else:
-            run_count = 0
+        if y_mean < 30:
+            last_black_t = t
+            t += step
+            continue
+
+        if last_black_t is not None:
+            content_start = t + 3.0
+            cap.release()
+            log(f"[content-start] black->content transition at t={t:.1f}s, "
+                f"probe from t={content_start:.1f}s (Y={y_mean:.1f}, Cr={cr_mean:.1f})", cfg.verbose)
+            return content_start
+
+        # No black seen yet — might be pre-leader ambient; keep scanning
         t += step
 
     cap.release()

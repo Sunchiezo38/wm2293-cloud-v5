@@ -1,0 +1,5 @@
+SNR current  (gamma=1.0): 0.0068
+SNR phone    (gamma=1.8): 0.0123
+SNR phone    (gamma=2.0): 0.0136
+Need for BER<0.05: ~3.0+
+Multiplier needed: 440.2x
