@@ -529,7 +529,7 @@ def compute_psnr_sample(src_video: Path, wm_video: Path, n_samples: int = 24) ->
         cap_a.release(); cap_b.release()
         return float("nan")
 
-    idxs = np.linspace(0, total - 1, min(n_samples, total), dtype=int)
+    idxs = np.linspace(0, max(0, total - 2), min(n_samples, max(1, total - 1)), dtype=int)
     vals = []
     for idx in idxs:
         cap_a.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
@@ -542,9 +542,8 @@ def compute_psnr_sample(src_video: Path, wm_video: Path, n_samples: int = 24) ->
         b = b.astype(np.float32)
         mse = float(np.mean((a - b) ** 2))
         if mse <= 1e-12:
-            vals.append(99.0)
-        else:
-            vals.append(10.0 * math.log10((255.0 * 255.0) / mse))
+            continue
+        vals.append(10.0 * math.log10((255.0 * 255.0) / mse))
     cap_a.release(); cap_b.release()
     return float(np.mean(vals)) if vals else float("nan")
 
@@ -627,7 +626,8 @@ def embed_video_r9(scaled_mp4: Path,
                    cfg: WMConfig,
                    crf_out: int,
                    max_frames: Optional[int] = None,
-                   verbose_every: int = 5000) -> None:
+                   verbose_every: int = 5000,
+                   gamma_boost: float = 1.0) -> None:
     cap = cv2.VideoCapture(str(scaled_mp4))
     if not cap.isOpened():
         raise RuntimeError(f"cannot open scaled video: {scaled_mp4}")
@@ -660,7 +660,7 @@ def embed_video_r9(scaled_mp4: Path,
         y, cr, cb = bgr_to_ycrcb_float(frame)
         for (ys, xs), P in zip(rois, pn_bank):
             roi_cr = cr[ys, xs]
-            alpha_cr = shot.gamma_cr * (float(np.std(roi_cr)) + 1e-6)
+            alpha_cr = gamma_boost * shot.gamma_cr * (float(np.std(roi_cr)) + 1e-6)
             cr[ys, xs] = roi_cr + (alpha_cr * b * sgn) * P
             if (bi % cfg.pilot_period) == 0:
                 roi_y = y[ys, xs]
@@ -1098,11 +1098,20 @@ PROFILE_TABLE_V9_PHONE = {
     256: {"rep": 1, "ecc_profile": "rep", "sync_budget": "medium", "service_tail_bits": 8, "gamma_boost": 4.0, "max_flip_search": 12, "max_flip_order": 3, "target_rho": 0.92},
 }
 
+PROFILE_TABLE_V9_PHONE_V2 = {
+    35:  {"rep": 3, "ecc_profile": "rep", "gamma_boost": 6.0, "max_flip_search": 8,  "max_flip_order": 3, "target_rho": 0.82},
+    64:  {"rep": 3, "ecc_profile": "rep", "gamma_boost": 6.0, "max_flip_search": 8,  "max_flip_order": 3, "target_rho": 0.82},
+    128: {"rep": 2, "ecc_profile": "rep", "gamma_boost": 6.0, "max_flip_search": 10, "max_flip_order": 3, "target_rho": 0.86},
+    256: {"rep": 1, "ecc_profile": "rep", "gamma_boost": 6.0, "max_flip_search": 12, "max_flip_order": 3, "target_rho": 0.92},
+}
+
 _ACTIVE_PROFILE = "standard"
 
 
 def get_profile_v9(payload_len: int, profile: str = "standard") -> Dict[str, Any]:
     p = profile if profile != "standard" else _ACTIVE_PROFILE
+    if p == "phone_v2":
+        return dict(PROFILE_TABLE_V9_PHONE_V2[payload_len])
     table = PROFILE_TABLE_V9_PHONE if p == "phone" else PROFILE_TABLE_V9
     if payload_len in table:
         return dict(table[payload_len])
@@ -1216,7 +1225,7 @@ def _fallback_shot_plan(video_path: Path, cfg: WMConfig, payload_len: int) -> Di
     meta = ffprobe_video(video_path)
     total_frames = max(1, int(round(meta["duration"] * meta["fps"])))
     prof = get_profile_v9(payload_len)
-    gamma = 1.8 * float(prof["gamma_boost"])
+    gamma = 1.8
     seg_len = max(cfg.seg_len_base, 6 if payload_len <= 128 else 7)
     roi_frac = min(0.34, cfg.roi_frac_base * (1.0 if payload_len <= 64 else 1.08 if payload_len <= 256 else 1.15))
     shots = [ShotParams(
@@ -1257,11 +1266,6 @@ def analyze_video_shots_v9(video_path: Path,
                 sample_step=sample_step,
                 min_shot_frames=min_shot_frames,
             )
-            # apply profile gamma boost to each shot
-            prof = get_profile_v9(payload_len)
-            boost = float(prof["gamma_boost"])
-            for sh in plan.get("shots", []):
-                sh["gamma_cr"] = float(sh["gamma_cr"]) * boost
             plan["analysis_mode"] = "shot_adaptive"
             return plan
         except Exception as e:
@@ -1539,6 +1543,8 @@ def process_one_case_v9(project_root: Path,
     preview_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = _profile_adapted_cfg(cfg_base, payload_len)
+    prof = get_profile_v9(payload_len)
+    gamma_boost = float(prof["gamma_boost"])
     packet = encode_payload_bits_v9(gen_payload(payload_len, seed=cfg.pn_seed), payload_len=payload_len, use_crc=cfg.use_crc)
     payload_raw = gen_payload(payload_len, seed=cfg.pn_seed)
     payload_coded = packet["coded"]
@@ -1577,6 +1583,8 @@ def process_one_case_v9(project_root: Path,
         "profile_id_bits": bits_to_str(packet["profile_id"]),
         "sync_preamble_bits": bits_to_str(packet["preamble"]),
         "tail_bits": bits_to_str(packet["tail"]),
+        "gamma_boost": gamma_boost,
+        "profile": _ACTIVE_PROFILE,
     })
 
     run_manifest = preview_dir / "run_manifest.json"
@@ -1665,6 +1673,7 @@ def process_one_case_v9(project_root: Path,
                 crf_out=crf_out,
                 max_frames=max_frames_embed,
                 verbose_every=8000,
+                gamma_boost=gamma_boost,
             )
 
         scores = decode_soft_scores_v9(
@@ -1709,6 +1718,7 @@ def process_one_case_v9(project_root: Path,
         (preview_dir / "payload_rec.txt").write_text(bits_to_str(payload_rec), encoding="utf-8")
 
         psnr_sample = compute_psnr_sample(scaled_mp4, out_mp4, n_samples=24)
+        _patch_payload_meta_json(art["payload_meta_json"], {"psnr_sample": float(psnr_sample)})
         save_run_manifest(run_manifest, art, {
             "algorithm_version": ALGO_VERSION,
             "src_video": str(src),
@@ -1900,7 +1910,8 @@ def run_batch_v9(project_root: Path,
                  max_frames_shot: Optional[int] = None,
                  limit_videos: Optional[int] = None,
                  n_workers: int = 2,
-                 profile: str = "standard") -> Dict[str, Any]:
+                 profile: str = "standard",
+                 video_filter: Optional[List[str]] = None) -> Dict[str, Any]:
     global _ACTIVE_PROFILE
     _ACTIVE_PROFILE = profile
     project_root = Path(project_root)
@@ -1908,6 +1919,8 @@ def run_batch_v9(project_root: Path,
     if not raw_dir.exists():
         raise RuntimeError(f"no data/raw at {raw_dir}")
     vids = list_videos(raw_dir)
+    if video_filter is not None:
+        vids = [v for v in vids if v.stem in video_filter]
     if limit_videos is not None:
         vids = vids[: int(limit_videos)]
     if not vids:
@@ -1995,8 +2008,9 @@ def run_batch_v9(project_root: Path,
         "err_rows": int(sum(1 for r in rows_all if r.get("status") == "ERR")),
     }
     (out_root / "batch_manifest.json").write_text(json.dumps(batch_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    ok_rows = int(sum(1 for r in rows_all if r.get("status") == "OK"))
     log("batch", f"DONE rows={len(rows_all)} summary={summary_csv}")
-    return {"out_root": str(out_root), "summary_all": str(summary_csv), "rows": len(rows_all)}
+    return {"out_root": str(out_root), "summary_all": str(summary_csv), "rows": len(rows_all), "ok_rows": ok_rows}
 
 
 # alias
